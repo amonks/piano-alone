@@ -31,12 +31,6 @@ func PlayerID(fingerprint string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func PlayerFromBytes(bs []byte) (*Player, error) {
-	p, err := decode[Player]("player", bs)
-	if err != nil {
-		return nil, err
-	}
-	return &p, nil
-}
+func PlayerFromBytes(bs []byte) (*Player, error) { return decodePtr[Player]("player", bs) }
 
 func (p *Player) Bytes() []byte { return encode(p) }

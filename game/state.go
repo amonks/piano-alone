@@ -26,52 +26,32 @@ func NewState() *State {
 	}
 }
 
-func (s *State) CountConnectedPlayers() int {
+func (s *State) countPlayers(pred func(*Player) bool) int {
 	n := 0
 	for _, p := range s.Players {
-		if p.ConnectionState == ConnectionStateConnected {
+		if pred(p) {
 			n++
 		}
 	}
 	return n
+}
+
+func (s *State) CountConnectedPlayers() int {
+	return s.countPlayers(func(p *Player) bool { return p.ConnectionState == ConnectionStateConnected })
 }
 
 func (s *State) CountStartedTutorials() int {
-	n := 0
-	for _, p := range s.Players {
-		if p.HasStartedTutorial {
-			n++
-		}
-	}
-	return n
+	return s.countPlayers(func(p *Player) bool { return p.HasStartedTutorial })
 }
 
 func (s *State) CountCompletedTutorials() int {
-	n := 0
-	for _, p := range s.Players {
-		if p.HasCompletedTutorial {
-			n++
-		}
-	}
-	return n
+	return s.countPlayers(func(p *Player) bool { return p.HasCompletedTutorial })
 }
 
 func (s *State) CountSubmittedTracks() int {
-	n := 0
-	for _, p := range s.Players {
-		if p.HasSubmitted {
-			n++
-		}
-	}
-	return n
+	return s.countPlayers(func(p *Player) bool { return p.HasSubmitted })
 }
 
-func StateFromBytes(bs []byte) (*State, error) {
-	s, err := decode[State]("state", bs)
-	if err != nil {
-		return nil, err
-	}
-	return &s, nil
-}
+func StateFromBytes(bs []byte) (*State, error) { return decodePtr[State]("state", bs) }
 
 func (s *State) Bytes() []byte { return encode(s) }

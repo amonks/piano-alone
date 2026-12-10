@@ -53,7 +53,6 @@ type GameClient struct {
 	pianoAnimationReady bool
 	myScore             *Score
 	tutorialScore       *Score
-	myRendition         *smf.SMF
 	piano               *Piano
 	startPlayingAt      time.Time
 	startTutorialAt     time.Time
@@ -143,6 +142,37 @@ func hide(el js.Value, duration string) {
 	style.Call("setProperty", "opacity", "0%")
 }
 
+func enterApp(overlayText string) {
+	hide(page, "1s")
+	time.Sleep(time.Second)
+	html.Get("classList").Call("add", "app")
+	if overlayText != "" {
+		overlay.Set("innerText", overlayText)
+		show(overlay, "0.5s")
+	}
+	show(doc.Call("getElementById", "piano"), "1s")
+	time.Sleep(time.Second * 2)
+}
+
+func flashOverlay(prop, value string) {
+	overlay.Set(prop, value)
+	show(overlay, "0.5s")
+	time.Sleep(time.Second * 2)
+	hide(overlay, "0.5s")
+	time.Sleep(time.Second)
+}
+
+func (c *GameClient) onPianoKey(on bool, noteno uint8) {
+	now := time.Now()
+	var msg midi.Message
+	if on {
+		msg = midi.NoteOn(recorder.Channel, noteno, recorder.Velocity)
+	} else {
+		msg = midi.NoteOff(recorder.Channel, noteno)
+	}
+	c.loopback <- msgKey{Timestamp: now, Message: msg}
+}
+
 func (c *GameClient) handleMessage(m message) error {
 	switch m := m.(type) {
 
@@ -157,55 +187,26 @@ func (c *GameClient) handleMessage(m message) error {
 
 	case msgShowLobby:
 		go func() {
-			hide(page, "1s")
-			time.Sleep(time.Second)
-			html.Get("classList").Call("add", "app")
-
-			overlay.Set("innerText", "Waiting for other players to join.")
-			show(overlay, "0.5s")
-			show(doc.Call("getElementById", "piano"), "1s")
-			time.Sleep(time.Second * 2)
-
+			enterApp("Waiting for other players to join.")
 			c.loopback <- msgPianoAnimationReady{}
 		}()
 		return nil
 
 	case msgStartFromTutorial:
 		go func() {
-			hide(page, "1s")
-			time.Sleep(time.Second)
-			html.Get("classList").Call("add", "app")
-
-			show(doc.Call("getElementById", "piano"), "1s")
-			time.Sleep(time.Second * 2)
-
+			enterApp("")
 			c.loopback <- msgShowClickthrough{}
 		}()
 		return nil
 
 	case msgResume:
 		go func() {
-			hide(page, "1s")
-			time.Sleep(time.Second)
-			html.Get("classList").Call("add", "app")
-
-			show(doc.Call("getElementById", "piano"), "1s")
-			time.Sleep(time.Second * 2)
-
+			enterApp("")
 			hide(overlay, "1s")
 
 			c.piano.HideInactiveKeys(c.state.Players[c.id].AssignedNotes, time.Second*2)
 			time.Sleep(time.Second * 3)
-			c.piano.Morph(time.Second, func(on bool, noteno uint8) {
-				now := time.Now()
-				var msg midi.Message
-				if on {
-					msg = midi.NoteOn(recorder.Channel, noteno, recorder.Velocity)
-				} else {
-					msg = midi.NoteOff(recorder.Channel, noteno)
-				}
-				c.loopback <- msgKey{Timestamp: now, Message: msg}
-			})
+			c.piano.Morph(time.Second, c.onPianoKey)
 			time.Sleep(time.Second * 2)
 
 			c.loopback <- msgPianoAnimationReady{}
@@ -263,17 +264,8 @@ func (c *GameClient) handleMessage(m message) error {
 			hide(overlay, "0.5s")
 			time.Sleep(time.Second)
 
-			overlay.Set("innerText", "We’re going to play the piano together.")
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
-
-			overlay.Set("innerText", "Playing all 88 keys is hard.")
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
+			flashOverlay("innerText", "We’re going to play the piano together.")
+			flashOverlay("innerText", "Playing all 88 keys is hard.")
 
 			overlay.Set("innerText", "But if we each handle just a few…")
 			show(overlay, "0.5s")
@@ -284,43 +276,22 @@ func (c *GameClient) handleMessage(m message) error {
 			time.Sleep(time.Second)
 
 			hide(overlay, "0.5s")
-			c.piano.Morph(time.Second*2, func(on bool, noteno uint8) {
-				now := time.Now()
-				var msg midi.Message
-				if on {
-					msg = midi.NoteOn(recorder.Channel, noteno, recorder.Velocity)
-				} else {
-					msg = midi.NoteOff(recorder.Channel, noteno)
-				}
-				c.loopback <- msgKey{Timestamp: now, Message: msg}
-			})
+			c.piano.Morph(time.Second*2, c.onPianoKey)
 			time.Sleep(time.Second * 4)
 
 			if len(c.state.Players[c.id].AssignedNotes) > 1 {
-				overlay.Set("innerText", "Focus on these keys here.")
+				flashOverlay("innerText", "Focus on these keys here.")
 			} else {
-				overlay.Set("innerText", "Focus on this key here.")
+				flashOverlay("innerText", "Focus on this key here.")
 			}
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
 
 			if len(c.state.Players[c.id].AssignedNotes) > 1 {
-				overlay.Set("innerText", "Notes will fall down towards the keys.")
+				flashOverlay("innerText", "Notes will fall down towards the keys.")
 			} else {
-				overlay.Set("innerText", "Notes will fall down towards the key.")
+				flashOverlay("innerText", "Notes will fall down towards the key.")
 			}
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
 
-			overlay.Set("innerText", "When the note reaches the key, press it.")
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
+			flashOverlay("innerText", "When the note reaches the key, press it.")
 
 			c.startTutorialAt = time.Now()
 			tutorialDone := c.animate(c.tutorialSceneGraph)
@@ -348,35 +319,11 @@ func (c *GameClient) handleMessage(m message) error {
 			<-tutorialDone
 			time.Sleep(time.Second)
 
-			overlay.Set("innerText", "That’s all there is to it!")
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
-
-			overlay.Set("innerHTML", "<span>Our score is Rachmaninoff’s <em>Prelude in C♯ Minor</em>.</span>")
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
-
-			overlay.Set("innerHTML", "We’ll each record our parts alone.")
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
-
-			overlay.Set("innerHTML", "Then, the combined performance will be available as a MIDI file.")
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
-
-			overlay.Set("innerHTML", "Let’s go!")
-			show(overlay, "0.5s")
-			time.Sleep(time.Second * 2)
-			hide(overlay, "0.5s")
-			time.Sleep(time.Second)
+			flashOverlay("innerText", "That’s all there is to it!")
+			flashOverlay("innerHTML", "<span>Our score is Rachmaninoff’s <em>Prelude in C♯ Minor</em>.</span>")
+			flashOverlay("innerHTML", "We’ll each record our parts alone.")
+			flashOverlay("innerHTML", "Then, the combined performance will be available as a MIDI file.")
+			flashOverlay("innerHTML", "Let’s go!")
 
 			c.send <- game.NewMessage(game.MessageTypeCompleteTutorial, c.fingerprint, nil)
 			c.loopback <- msgStartRecording{}

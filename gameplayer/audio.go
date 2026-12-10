@@ -11,7 +11,6 @@ import (
 
 type Audio struct {
 	mu          sync.Mutex
-	notes       []uint8
 	context     js.Value
 	oscillators map[uint8]*oscillator
 }

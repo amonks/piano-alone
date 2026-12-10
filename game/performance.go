@@ -13,11 +13,7 @@ type Performance struct {
 }
 
 func PerformanceFromBytes(bs []byte) (*Performance, error) {
-	p, err := decode[Performance]("performance", bs)
-	if err != nil {
-		return nil, err
-	}
-	return &p, nil
+	return decodePtr[Performance]("performance", bs)
 }
 
 func (s *Performance) Bytes() []byte { return encode(s) }

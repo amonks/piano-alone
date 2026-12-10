@@ -213,11 +213,6 @@ type keyEl struct {
 	isOn   bool
 }
 
-func fadeIn(el js.Value, durationMS int64) {
-	el.Get("style").Call("setProperty", "transition-duration", fmt.Sprintf("%dms", durationMS))
-	el.Get("style").Call("setProperty", "opacity", "100%")
-}
-
 func fadeOut(el js.Value, durationMS int64) {
 	el.Get("style").Call("setProperty", "transition-duration", fmt.Sprintf("%dms", durationMS))
 	el.Get("style").Call("setProperty", "opacity", "0")

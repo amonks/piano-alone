@@ -89,10 +89,4 @@ func (m *Message) String() string {
 
 func (m *Message) Bytes() []byte { return encode(m) }
 
-func MessageFromBytes(bs []byte) (*Message, error) {
-	m, err := decode[Message]("message", bs)
-	if err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
+func MessageFromBytes(bs []byte) (*Message, error) { return decodePtr[Message]("message", bs) }

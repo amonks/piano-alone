@@ -122,15 +122,7 @@ func TestAPartWithHonestLengthsPasses(t *testing.T) {
 	tr.Add(10, midi.ProgramChange(recorder.Channel, 6)) // running status, one data byte
 	tr.Add(0, smf.MetaText(strings.Repeat("x", 300)))   // a length of two bytes
 	tr.Close(0)
-	f := smf.New()
-	if err := f.Add(tr); err != nil {
-		t.Fatal(err)
-	}
-	var b bytes.Buffer
-	if _, err := f.WriteTo(&b); err != nil {
-		t.Fatal(err)
-	}
-	everything := b.Bytes()
+	everything := encodeSMF(t, 0, tr)
 	if !bytes.Contains(everything, []byte{0x91, 60, 100, 0x81, 0x70, 64, 100}) {
 		t.Fatalf("the part holds no running status: % x", everything)
 	}
@@ -183,17 +175,7 @@ func TestNoPartThatPassesMakesTheParserAllocate(t *testing.T) {
 	var second smf.Track
 	second.Add(0, smf.MetaText("x"))
 	second.Close(0)
-	f := smf.New()
-	for _, track := range []smf.Track{tr, second} {
-		if err := f.Add(track); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var b bytes.Buffer
-	if _, err := f.WriteTo(&b); err != nil {
-		t.Fatal(err)
-	}
-	base := b.Bytes()
+	base := encodeSMF(t, 0, tr, second)
 
 	passed := 0
 	for i := range base {

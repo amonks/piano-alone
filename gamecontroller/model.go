@@ -27,7 +27,6 @@ type model struct {
 	ws    *websocket.Conn
 	state *game.State
 	midi  []byte
-	log   []*game.Message
 	debug []string
 
 	scheduledPerformances     []*game.Performance
@@ -102,7 +101,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.acceptMessage
 
 	case msgGotWSMessage:
-		m.log = append(m.log, msg)
 		switch msg.Type {
 		case game.MessageTypeState:
 			state, err := game.StateFromBytes(msg.Data)
@@ -311,46 +309,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		case "k", "up":
-			if !m.contentInFocus {
-				m.menuSelectionIndex = decrement(m.menuSelectionIndex, len(m.menu()))
-				return m, nil
-			}
-			switch m.selectedMenuItem() {
-
-			case "Start Performance":
-				m.scheduledPerformanceIndex = decrement(m.scheduledPerformanceIndex, len(m.scheduledPerformances))
-				return m, nil
-
-			case "MIDI Configuration":
-				m.midiOutPortIndex = decrement(m.midiOutPortIndex, len(m.midiOutPorts))
-				return m, nil
-
-			case "Performance Status":
-				m.conductorButtonIndex = decrement(m.conductorButtonIndex, len(m.conductorButtons()))
-				return m, nil
-			}
+			m.moveSelection(decrement)
+			return m, nil
 		case "j", "down":
-			if !m.contentInFocus {
-				m.menuSelectionIndex = increment(m.menuSelectionIndex, len(m.menu()))
-				return m, nil
-			}
-			switch m.selectedMenuItem() {
-
-			case "Start Performance":
-				m.scheduledPerformanceIndex = increment(m.scheduledPerformanceIndex, len(m.scheduledPerformances))
-				return m, nil
-
-			case "MIDI Configuration":
-				m.midiOutPortIndex = increment(m.midiOutPortIndex, len(m.midiOutPorts))
-				return m, nil
-
-			case "Performance Status":
-				m.conductorButtonIndex = increment(m.conductorButtonIndex, len(m.conductorButtons()))
-				return m, nil
-
-			default:
-				return m, nil
-			}
+			m.moveSelection(increment)
+			return m, nil
 		}
 
 	case tea.WindowSizeMsg:
@@ -365,7 +328,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-type MenuItem string
+func (m *model) moveSelection(step func(int, int) int) {
+	if !m.contentInFocus {
+		m.menuSelectionIndex = step(m.menuSelectionIndex, len(m.menu()))
+		return
+	}
+	switch m.selectedMenuItem() {
+	case MenuItemStartPerformance:
+		m.scheduledPerformanceIndex = step(m.scheduledPerformanceIndex, len(m.scheduledPerformances))
+	case MenuItemMIDIConfiguration:
+		m.midiOutPortIndex = step(m.midiOutPortIndex, len(m.midiOutPorts))
+	case MenuItemPerformanceStatus:
+		m.conductorButtonIndex = step(m.conductorButtonIndex, len(m.conductorButtons()))
+	}
+}
 
 const (
 	MenuItemStartPerformance  = "Start Performance"

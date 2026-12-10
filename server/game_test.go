@@ -44,6 +44,59 @@ func (s *Server) join(t *testing.T, fingerprint string) {
 	s.receive(t, game.MessageTypeJoin, fingerprint, game.JoinMessage{Fingerprint: fingerprint, NoteCapacity: 3}.Bytes())
 }
 
+// encodeSMF writes tracks to an SMF byte slice, overriding the default
+// metric ticks when ticks is non-zero.
+func encodeSMF(t *testing.T, ticks smf.MetricTicks, tracks ...smf.Track) []byte {
+	t.Helper()
+	f := smf.New()
+	if ticks != 0 {
+		f.TimeFormat = ticks
+	}
+	for _, tr := range tracks {
+		if err := f.Add(tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var b bytes.Buffer
+	if _, err := f.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// beginHero schedules and begins a performance, joins each named player
+// with their dealt notes, and enters the Hero phase.
+func beginHero(t *testing.T, id string, players map[string][]uint8) (*Server, *game.Configuration) {
+	t.Helper()
+	s := loopServer(t)
+	conf := &game.Configuration{PerformanceID: id, Title: id, Composer: "Somebody", Score: partOf(t, 60, 0)}
+	if err := s.db.SchedulePerformance(t.Context(), &game.Performance{Configuration: conf}); err != nil {
+		t.Fatal(err)
+	}
+	s.receive(t, game.MessageTypeBeginPerformance, roleConductor, conf.Bytes())
+	for _, f := range slices.Sorted(maps.Keys(players)) {
+		s.join(t, f)
+		if notes := players[f]; len(notes) > 0 {
+			s.player(f).AssignedNotes = notes
+		}
+	}
+	s.state.Phase = game.GamePhaseHero
+	return s, conf
+}
+
+func savedRendition(t *testing.T, s *Server, id string) *smf.SMF {
+	t.Helper()
+	saved, err := s.db.GetMIDIFile(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendition, err := smf.ReadFrom(bytes.NewReader(saved))
+	if err != nil {
+		t.Fatalf("the saved rendition does not parse: %v", err)
+	}
+	return rendition
+}
+
 // part is a recorded part: a valid SMF, padded with a text event to at
 // least size bytes.
 func part(t *testing.T, size int) []byte { return partOf(t, 60, size) }
@@ -60,15 +113,7 @@ func partOf(t *testing.T, key uint8, size int) []byte {
 		tr.Add(0, smf.MetaText(strings.Repeat("x", size)))
 	}
 	tr.Close(0)
-	f := smf.New()
-	if err := f.Add(tr); err != nil {
-		t.Fatal(err)
-	}
-	var b bytes.Buffer
-	if _, err := f.WriteTo(&b); err != nil {
-		t.Fatal(err)
-	}
-	return b.Bytes()
+	return encodeSMF(t, 0, tr)
 }
 
 // A part is the recording of a player's notes, so it is taken only
@@ -179,20 +224,6 @@ func drainOutbox(s *Server) []*game.Message {
 // backwards — is refused when it is submitted, so no one part can stop
 // the rendition being assembled.
 func TestPartsTheMergeCannotTakeAreRefused(t *testing.T) {
-	smfOf := func(ticks smf.MetricTicks, tracks ...smf.Track) []byte {
-		f := smf.New()
-		f.TimeFormat = ticks
-		for _, tr := range tracks {
-			if err := f.Add(tr); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var b bytes.Buffer
-		if _, err := f.WriteTo(&b); err != nil {
-			t.Fatal(err)
-		}
-		return b.Bytes()
-	}
 	var tempoless smf.Track
 	tempoless.Add(0, midi.NoteOn(0, 61, 100))
 	tempoless.Add(120, midi.NoteOff(0, 61))
@@ -209,8 +240,8 @@ func TestPartsTheMergeCannotTakeAreRefused(t *testing.T) {
 
 	for name, bad := range map[string][]byte{
 		"no tracks":            []byte("MThd\x00\x00\x00\x06\x00\x01\x00\x00\x01\xe0"),
-		"no tempo":             smfOf(960, tempoless),
-		"a timeline overflows": smfOf(1, slowAndLong),
+		"no tempo":             encodeSMF(t, 960, tempoless),
+		"a timeline overflows": encodeSMF(t, 1, slowAndLong),
 		"SMPTE time":           smpte,
 		"not MIDI":             []byte("hello"),
 	} {
@@ -273,17 +304,7 @@ func TestBeginningAPerformanceClearsTheLastOne(t *testing.T) {
 // against the performance, and a part that cannot be merged costs only
 // itself.
 func TestTheRenditionMergesThePartsTaken(t *testing.T) {
-	s := loopServer(t)
-	conf := &game.Configuration{PerformanceID: "tonight", Title: "Tonight", Composer: "Somebody", Score: partOf(t, 60, 0)}
-	if err := s.db.SchedulePerformance(t.Context(), &game.Performance{Configuration: conf}); err != nil {
-		t.Fatal(err)
-	}
-	s.receive(t, game.MessageTypeBeginPerformance, roleConductor, conf.Bytes())
-	s.join(t, "a")
-	s.join(t, "b")
-	s.player("a").AssignedNotes = []uint8{60}
-	s.player("b").AssignedNotes = []uint8{64}
-	s.state.Phase = game.GamePhaseHero
+	s, _ := beginHero(t, "tonight", map[string][]uint8{"a": {60}, "b": {64}})
 	s.receive(t, game.MessageTypeSubmitPartialTrack, "a", partOf(t, 60, 0))
 	s.receive(t, game.MessageTypeSubmitPartialTrack, "b", partOf(t, 64, 0))
 	// Parts that could not have been taken, planted past the intake:
@@ -292,29 +313,14 @@ func TestTheRenditionMergesThePartsTaken(t *testing.T) {
 	tempoless.Add(0, midi.NoteOn(0, 61, 100))
 	tempoless.Add(120, midi.NoteOff(0, 61))
 	tempoless.Close(0)
-	noTempo := smf.New()
-	if err := noTempo.Add(tempoless); err != nil {
-		t.Fatal(err)
-	}
-	var b bytes.Buffer
-	if _, err := noTempo.WriteTo(&b); err != nil {
-		t.Fatal(err)
-	}
-	s.partials["planted"] = b.Bytes()
+	s.partials["planted"] = encodeSMF(t, 0, tempoless)
 	s.partials["garbage"] = []byte("not MIDI")
 	s.receive(t, game.MessageTypeAdvancePhase, roleConductor, nil)
 
 	if s.state.Phase != game.GamePhasePlayback {
 		t.Fatalf("phase after assembly = %s", s.state.Phase)
 	}
-	saved, err := s.db.GetMIDIFile(t.Context(), "tonight")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rendition, err := smf.ReadFrom(bytes.NewReader(saved))
-	if err != nil {
-		t.Fatalf("the saved rendition does not parse: %v", err)
-	}
+	rendition := savedRendition(t, s, "tonight")
 	played := map[uint8]bool{}
 	for _, tr := range rendition.Tracks {
 		for _, ev := range tr {
@@ -383,15 +389,7 @@ func partPlaying(t *testing.T, keys []uint8, extra ...midi.Message) []byte {
 		tr.Add(10, m)
 	}
 	tr.Close(0)
-	f := smf.New()
-	if err := f.Add(tr); err != nil {
-		t.Fatal(err)
-	}
-	var b bytes.Buffer
-	if _, err := f.WriteTo(&b); err != nil {
-		t.Fatal(err)
-	}
-	return b.Bytes()
+	return encodeSMF(t, 0, tr)
 }
 
 // A part is the player's recording of the keys they were dealt, sent
@@ -402,18 +400,7 @@ func partPlaying(t *testing.T, keys []uint8, extra ...midi.Message) []byte {
 // MIDI carries (a held pedal, a program change) for the disklavier to
 // play. A player dealt nothing has no part to give.
 func TestARenditionPlaysOnlyTheNotesDealt(t *testing.T) {
-	s := loopServer(t)
-	conf := &game.Configuration{PerformanceID: "tonight", Title: "Tonight", Composer: "Somebody", Score: partOf(t, 60, 0)}
-	if err := s.db.SchedulePerformance(t.Context(), &game.Performance{Configuration: conf}); err != nil {
-		t.Fatal(err)
-	}
-	s.receive(t, game.MessageTypeBeginPerformance, roleConductor, conf.Bytes())
-	for _, f := range []string{"a", "b", "late"} {
-		s.join(t, f)
-	}
-	s.player("a").AssignedNotes = []uint8{60}
-	s.player("b").AssignedNotes = []uint8{64, 67}
-	s.state.Phase = game.GamePhaseHero
+	s, _ := beginHero(t, "tonight", map[string][]uint8{"a": {60}, "b": {64, 67}, "late": nil})
 
 	s.receive(t, game.MessageTypeSubmitPartialTrack, "a", partPlaying(t, []uint8{60, 61, 64},
 		midi.ControlChange(1, 64, 127), midi.ProgramChange(1, 40),
@@ -425,14 +412,7 @@ func TestARenditionPlaysOnlyTheNotesDealt(t *testing.T) {
 	}
 	s.receive(t, game.MessageTypeAdvancePhase, roleConductor, nil)
 
-	saved, err := s.db.GetMIDIFile(t.Context(), "tonight")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rendition, err := smf.ReadFrom(bytes.NewReader(saved))
-	if err != nil {
-		t.Fatalf("the saved rendition does not parse: %v", err)
-	}
+	rendition := savedRendition(t, s, "tonight")
 	played := map[uint8]bool{}
 	for _, tr := range rendition.Tracks {
 		for _, ev := range tr {
@@ -477,43 +457,18 @@ func TestAPartsTempoMovesNoOneElsesNotes(t *testing.T) {
 	tr.Add(24*960, midi.NoteOn(recorder.Channel, 60, 100))
 	tr.Add(960, midi.NoteOff(recorder.Channel, 60))
 	tr.Close(0)
-	f := smf.New()
-	if err := f.Add(tr); err != nil {
-		t.Fatal(err)
-	}
-	var b bytes.Buffer
-	if _, err := f.WriteTo(&b); err != nil {
-		t.Fatal(err)
-	}
-	aPart := b.Bytes()
+	aPart := encodeSMF(t, 0, tr)
 
 	// When a's notes sound in the rendition, beside b's part.
 	timesBeside := func(bPart []byte) []time.Duration {
-		s := loopServer(t)
-		conf := &game.Configuration{PerformanceID: "tonight", Title: "Tonight", Composer: "Somebody", Score: partOf(t, 60, 0)}
-		if err := s.db.SchedulePerformance(t.Context(), &game.Performance{Configuration: conf}); err != nil {
-			t.Fatal(err)
-		}
-		s.receive(t, game.MessageTypeBeginPerformance, roleConductor, conf.Bytes())
-		s.join(t, "a")
-		s.join(t, "b")
-		s.player("a").AssignedNotes = []uint8{60}
-		s.player("b").AssignedNotes = []uint8{64}
-		s.state.Phase = game.GamePhaseHero
+		s, _ := beginHero(t, "tonight", map[string][]uint8{"a": {60}, "b": {64}})
 		s.receive(t, game.MessageTypeSubmitPartialTrack, "a", aPart)
 		s.receive(t, game.MessageTypeSubmitPartialTrack, "b", bPart)
 		if len(s.partials) != 2 {
 			t.Fatalf("%d parts taken, want both", len(s.partials))
 		}
 		s.receive(t, game.MessageTypeAdvancePhase, roleConductor, nil)
-		saved, err := s.db.GetMIDIFile(t.Context(), "tonight")
-		if err != nil {
-			t.Fatal(err)
-		}
-		rendition, err := smf.ReadFrom(bytes.NewReader(saved))
-		if err != nil {
-			t.Fatalf("the saved rendition does not parse: %v", err)
-		}
+		rendition := savedRendition(t, s, "tonight")
 		var times []time.Duration
 		for _, ev := range abstrack.FromSMF(rendition, 0).Events {
 			var ch, key, vel uint8
@@ -538,15 +493,7 @@ func TestAPartsTempoMovesNoOneElsesNotes(t *testing.T) {
 		tr.Add(1, smf.MetaTempo(bpm))
 		tr.Add(0, midi.NoteOff(recorder.Channel, 64))
 		tr.Close(0)
-		f := smf.New()
-		if err := f.Add(tr); err != nil {
-			t.Fatal(err)
-		}
-		var b bytes.Buffer
-		if _, err := f.WriteTo(&b); err != nil {
-			t.Fatal(err)
-		}
-		if got := timesBeside(b.Bytes()); !slices.Equal(got, want) {
+		if got := timesBeside(encodeSMF(t, 0, tr)); !slices.Equal(got, want) {
 			t.Errorf("beside a part at %v bpm, a's notes sound at %v, want %v", bpm, got, want)
 		}
 	}
@@ -572,15 +519,7 @@ func partAt(t *testing.T, end time.Duration, evs ...timed) []byte {
 		now = ev.at
 	}
 	tr.Close(ticks(end - now))
-	f := smf.New()
-	if err := f.Add(tr); err != nil {
-		t.Fatal(err)
-	}
-	var b bytes.Buffer
-	if _, err := f.WriteTo(&b); err != nil {
-		t.Fatal(err)
-	}
-	return b.Bytes()
+	return encodeSMF(t, 0, tr)
 }
 
 // A rendition plays at the speed its audience played: a key struck a
@@ -593,17 +532,7 @@ func partAt(t *testing.T, end time.Duration, evs ...timed) []byte {
 // at 480: what the piece's first renditions were counted at, and what
 // the migration that corrected their headers relies on.
 func TestARenditionPlaysAtTheSpeedItWasPlayed(t *testing.T) {
-	s := loopServer(t)
-	conf := &game.Configuration{PerformanceID: "tonight", Title: "Tonight", Composer: "Somebody", Score: partOf(t, 60, 0)}
-	if err := s.db.SchedulePerformance(t.Context(), &game.Performance{Configuration: conf}); err != nil {
-		t.Fatal(err)
-	}
-	s.receive(t, game.MessageTypeBeginPerformance, roleConductor, conf.Bytes())
-	s.join(t, "a")
-	s.join(t, "b")
-	s.player("a").AssignedNotes = []uint8{60}
-	s.player("b").AssignedNotes = []uint8{64}
-	s.state.Phase = game.GamePhaseHero
+	s, _ := beginHero(t, "tonight", map[string][]uint8{"a": {60}, "b": {64}})
 
 	on := func(key uint8) midi.Message { return midi.NoteOn(recorder.Channel, key, recorder.Velocity) }
 	off := func(key uint8) midi.Message { return midi.NoteOff(recorder.Channel, key) }
@@ -680,18 +609,7 @@ func TestARenditionPlaysAtTheSpeedItWasPlayed(t *testing.T) {
 // it stops recording, which is released where the part ends rather
 // than left down on the disklavier.
 func TestAPartIsBoundedInTimeAndDensity(t *testing.T) {
-	s := loopServer(t)
-	score := partOf(t, 60, 0)
-	conf := &game.Configuration{PerformanceID: "tonight", Title: "Tonight", Composer: "Somebody", Score: score}
-	if err := s.db.SchedulePerformance(t.Context(), &game.Performance{Configuration: conf}); err != nil {
-		t.Fatal(err)
-	}
-	s.receive(t, game.MessageTypeBeginPerformance, roleConductor, conf.Bytes())
-	s.join(t, "rewritten")
-	s.join(t, "real")
-	s.player("rewritten").AssignedNotes = []uint8{60, 62}
-	s.player("real").AssignedNotes = []uint8{64}
-	s.state.Phase = game.GamePhaseHero
+	s, conf := beginHero(t, "tonight", map[string][]uint8{"rewritten": {60, 62}, "real": {64}})
 
 	on := func(key uint8) midi.Message { return midi.NoteOn(recorder.Channel, key, 100) }
 	off := func(key uint8) midi.Message { return midi.NoteOff(recorder.Channel, key) }
@@ -729,16 +647,9 @@ func TestAPartIsBoundedInTimeAndDensity(t *testing.T) {
 	}
 	s.receive(t, game.MessageTypeAdvancePhase, roleConductor, nil)
 
-	saved, err := s.db.GetMIDIFile(t.Context(), "tonight")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rendition, err := smf.ReadFrom(bytes.NewReader(saved))
-	if err != nil {
-		t.Fatalf("the saved rendition does not parse: %v", err)
-	}
+	rendition := savedRendition(t, s, "tonight")
 	track := abstrack.FromSMF(rendition, 0)
-	scoreFile, err := smf.ReadFrom(bytes.NewReader(score))
+	scoreFile, err := smf.ReadFrom(bytes.NewReader(conf.Score))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,15 +716,7 @@ func TestAPerformanceWithNoPartsWritesNoRendition(t *testing.T) {
 		"no part plays a dealt key": func(s *Server) { s.partials["a"] = partPlaying(t, []uint8{61}) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := loopServer(t)
-			conf := &game.Configuration{PerformanceID: "quiet", Title: "Quiet", Composer: "Somebody", Score: partOf(t, 60, 0)}
-			if err := s.db.SchedulePerformance(t.Context(), &game.Performance{Configuration: conf}); err != nil {
-				t.Fatal(err)
-			}
-			s.receive(t, game.MessageTypeBeginPerformance, roleConductor, conf.Bytes())
-			s.join(t, "a")
-			s.player("a").AssignedNotes = []uint8{60}
-			s.state.Phase = game.GamePhaseHero
+			s, conf := beginHero(t, "quiet", map[string][]uint8{"a": {60}})
 			plant(s)
 			drainOutbox(s)
 			s.receive(t, game.MessageTypeAdvancePhase, roleConductor, nil)

@@ -23,6 +23,14 @@ func decode[T any](what string, bs []byte) (T, error) {
 	return v, nil
 }
 
+func decodePtr[T any](what string, bs []byte) (*T, error) {
+	v, err := decode[T](what, bs)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
 func encode(v any) []byte {
 	var buf bytes.Buffer
 	if err := gob.NewEncoder(&buf).Encode(v); err != nil {
